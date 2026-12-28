@@ -3,7 +3,7 @@
  * التشغيل: `npm run seed:admin` — يقرأ بيانات الدخول من متغيرات البيئة ولا يكتب سراً في الكود.
  * العملية idempotent: تعيد استخدام الحساب الموجود بنفس الرقم.
  */
-import { PrismaClient, Role, UserStatus } from '@prisma/client';
+import { PrismaClient, UserRole, UserStatus } from '@prisma/client';
 import { hash } from 'bcrypt';
 
 function required(name: string, fallback?: string): string {
@@ -32,9 +32,9 @@ async function main(): Promise<void> {
 
     const user = await prisma.user.upsert({
       where: { phone },
-      update: { status: UserStatus.ACTIVE, role: Role.ADMIN },
+      update: { status: UserStatus.ACTIVE, role: UserRole.ADMIN },
       create: {
-        role: Role.ADMIN,
+        role: UserRole.ADMIN,
         fullName,
         phone,
         email,
