@@ -1,7 +1,10 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
+import { AuditPresentationModule } from './features/audit/presentation/audit.presentation.module';
 import { AuthPresentationModule } from './features/auth/presentation/auth.presentation.module';
+import { FilesModule } from './features/files/files.module';
+import { UsersPresentationModule } from './features/users/presentation/users.presentation.module';
 import { InfrastructureModule } from './infrastructure/infrastructure.module';
 import { validateEnv } from './shared/infrastructure/config/env.validation';
 import { SecurityModule } from './shared/infrastructure/security/security.module';
@@ -20,6 +23,9 @@ import { SharedPresentationModule } from './shared/presentation/shared.presentat
     SecurityModule,
     SharedPresentationModule,
     AuthPresentationModule,
+    AuditPresentationModule,
+    FilesModule,
+    UsersPresentationModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },

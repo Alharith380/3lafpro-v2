@@ -36,6 +36,19 @@ enum OtpPurpose {
   RESET
 }
 
+enum FilePurpose {
+  KYC
+  LISTING
+  RECEIPT
+  DISPUTE
+}
+
+enum FileStatus {
+  PENDING_UPLOAD
+  UPLOADED
+  EXPIRED
+}
+
 model User {
   id           String     @id @default(cuid())
   role         UserRole
@@ -54,6 +67,7 @@ model User {
 
   refreshTokens RefreshToken[]
   otps          OtpCode[]
+  files         File[]
 
   @@index([role, status])
 }
@@ -104,4 +118,40 @@ model IdempotencyRecord {
 
   @@unique([key, userId, method, path])
   @@index([expiresAt])
+}
+
+model File {
+  id         String     @id @default(cuid())
+  userId     String
+  purpose    FilePurpose
+  mimeType   String
+  sizeBytes  Int
+  storageKey String     @unique
+  status     FileStatus @default(PENDING_UPLOAD)
+  expiresAt  DateTime
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([status, expiresAt])
+}
+
+// سجل العمليات: من، ماذا، متى (مع القيمة قبل/بعد عند التغيير).
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String
+  actorRole  UserRole?
+  action     String
+  entityType String
+  entityId   String?
+  from       String?
+  to         String?
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  @@index([actorId])
+  @@index([entityType, action])
+  @@index([createdAt])
 }

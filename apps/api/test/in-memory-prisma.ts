@@ -14,8 +14,55 @@ function matches(row: Row, where: Row): boolean {
     if (key.endsWith('_method_path') && value && typeof value === 'object') {
       return matches(row, value as Row);
     }
-    if (value && typeof value === 'object' && 'equals' in value) return row[key] === value.equals;
+    if (key === 'OR' && Array.isArray(value)) {
+      return value.some((clause: Row) => matches(row, clause));
+    }
+    if (key === 'AND' && Array.isArray(value)) {
+      return value.every((clause: Row) => matches(row, clause));
+    }
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const condition = value as Row;
+      if ('equals' in condition) return row[key] === condition.equals;
+      if ('contains' in condition) {
+        const haystack = String(row[key] ?? '');
+        const needle = String(condition.contains ?? '');
+        return condition.mode === 'insensitive'
+          ? haystack.toLowerCase().includes(needle.toLowerCase())
+          : haystack.includes(needle);
+      }
+      if ('in' in condition) return (condition.in as unknown[]).includes(row[key]);
+      if ('startsWith' in condition) {
+        return String(row[key] ?? '').startsWith(String(condition.startsWith));
+      }
+      if ('not' in condition) return row[key] !== condition.not;
+      if ('gte' in condition) return compare(row[key], condition.gte) >= 0;
+      if ('gt' in condition) return compare(row[key], condition.gt) > 0;
+      if ('lte' in condition) return compare(row[key], condition.lte) <= 0;
+      if ('lt' in condition) return compare(row[key], condition.lt) < 0;
+      return matches(row, condition);
+    }
     return row[key] === value;
+  });
+}
+
+function compare(a: unknown, b: unknown): number {
+  const left = a instanceof Date ? a.getTime() : (a as number | string);
+  const right = b instanceof Date ? b.getTime() : (b as number | string);
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
+function sortRows(rows: Row[], orderBy?: Row | Row[]): Row[] {
+  if (!orderBy) return rows;
+  const clauses = Array.isArray(orderBy) ? orderBy : [orderBy];
+  return [...rows].sort((a, b) => {
+    for (const clause of clauses) {
+      const [field, direction] = Object.entries(clause)[0];
+      const diff = compare(a[field], b[field]);
+      if (diff !== 0) return direction === 'desc' ? -diff : diff;
+    }
+    return 0;
   });
 }
 
@@ -68,15 +115,27 @@ class Delegate {
   }
 
   async findFirst({ where, orderBy }: { where?: Row; orderBy?: Row }): Promise<Row | null> {
-    let result = this.rows.filter((r) => matches(r, where ?? {}));
-    if (orderBy) {
-      const [field, direction] = Object.entries(orderBy)[0];
-      result = [...result].sort((a, b) => {
-        const diff = new Date(a[field]).getTime() - new Date(b[field]).getTime();
-        return direction === 'desc' ? -diff : diff;
-      });
-    }
+    const result = sortRows(
+      this.rows.filter((r) => matches(r, where ?? {})),
+      orderBy,
+    );
     return result[0] ?? null;
+  }
+
+  async findMany(
+    { where, orderBy, skip, take }: { where?: Row; orderBy?: Row | Row[]; skip?: number; take?: number } = {},
+  ): Promise<Row[]> {
+    let result = sortRows(
+      this.rows.filter((r) => matches(r, where ?? {})),
+      orderBy,
+    );
+    if (skip) result = result.slice(skip);
+    if (take !== undefined) result = result.slice(0, take);
+    return result.map((row) => ({ ...row }));
+  }
+
+  async count({ where }: { where?: Row } = {}): Promise<number> {
+    return this.rows.filter((r) => matches(r, where ?? {})).length;
   }
 
   async update({ where, data }: { where: Row; data: Row }): Promise<Row> {
@@ -117,6 +176,8 @@ export class InMemoryPrisma {
   readonly refreshTokens: Row[] = [];
   readonly otpCodes: Row[] = [];
   readonly idempotencyRecords: Row[] = [];
+  readonly files: Row[] = [];
+  readonly auditLogs: Row[] = [];
 
   readonly user = new Delegate(this.users, [['phone'], ['email'], ['nationalId'], ['deviceId']], {
     status: 'PENDING_VERIFICATION',
@@ -127,6 +188,8 @@ export class InMemoryPrisma {
   readonly idempotencyRecord = new Delegate(this.idempotencyRecords, [
     ['key', 'userId', 'method', 'path'],
   ]);
+  readonly file = new Delegate(this.files, [['storageKey']], { status: 'PENDING_UPLOAD' });
+  readonly auditLog = new Delegate(this.auditLogs, []);
 
   async $connect(): Promise<void> {
     return;
