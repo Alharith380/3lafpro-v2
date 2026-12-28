@@ -1,0 +1,15 @@
+{
+  "name": "3lafpro",
+  "version": "0.1.0",
+  "private": true,
+  "description": "3LAF PRO monorepo",
+  "scripts": {
+    "api:build": "npm --prefix apps/api run build",
+    "api:start": "npm --prefix apps/api run start",
+    "api:dev": "npm --prefix apps/api run start:dev",
+    "api:test": "npm --prefix apps/api run test",
+    "api:prisma:generate": "npm --prefix apps/api run prisma:generate",
+    "api:prisma:migrate": "npm --prefix apps/api run prisma:migrate",
+    "api:prisma:deploy": "npm --prefix apps/api run prisma:deploy"
+  }
+}
