@@ -1,0 +1,127 @@
+name: B2 Sprint 1 smoke
+
+# التحقق من "يعمل على Staging" لتذاكر B2: قاعدة PostgreSQL حقيقية → هجرة →
+# seed المدير (مرتين للتأكد من Idempotency) → قائمة المستخدمين → رفع ملف كامل →
+# أكواد الأخطاء المتفق عليها في ENDPOINTS.md.
+# ملف مستقل لا يمسّ workflows الخاصة بـ B1.
+on:
+  push:
+    branches:
+      - feature/B2-S1
+      - staging
+  workflow_dispatch:
+
+jobs:
+  b2-smoke:
+    name: Seed + admin users + files against real Postgres
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: 3lafpro
+          POSTGRES_USER: 3lafpro
+          POSTGRES_PASSWORD: 3lafpro
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U 3lafpro -d 3lafpro"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://3lafpro:3lafpro@localhost:5432/3lafpro?schema=public
+      NODE_ENV: staging
+      PORT: 3001
+      CORS_ORIGIN: https://staging-smoke.example.com
+      JWT_ACCESS_SECRET: ci-only-secret-at-least-32-characters-long
+      OTP_FIXED_CODE: "123456"
+      UPLOAD_DIR: /tmp/b2-uploads
+      PUBLIC_BASE_URL: http://127.0.0.1:3001
+      FILE_SIGNING_SECRET: ci-only-file-signing-secret-32-chars-min
+      ADMIN_SEED_PHONE: "+963900000000"
+      ADMIN_SEED_PASSWORD: "ChangeMeAdmin1!"
+      ADMIN_SEED_EMAIL: admin@example.test
+      ADMIN_SEED_NAME: مدير المنصة
+      ADMIN_SEED_ALIAS: "إدارة #1000"
+      ADMIN_SEED_REGION: ريف دمشق
+      ADMIN_SEED_NATIONAL_ID: ADMIN00001
+      ADMIN_SEED_DEVICE_ID: seed-admin-device
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/api/package-lock.json
+
+      - name: Install, build, migrate, seed twice (idempotency)
+        working-directory: apps/api
+        run: |
+          npm ci
+          npm run prisma:generate
+          npm run build
+          npm run prisma:deploy
+          npm run seed:admin
+          npm run seed:admin
+
+      - name: Boot API and smoke B2 endpoints
+        working-directory: apps/api
+        run: |
+          set -euo pipefail
+          node dist/main.js &
+          API_PID=$!
+          trap 'kill $API_PID 2>/dev/null || true' EXIT
+          BASE="http://127.0.0.1:${PORT}/api/v1"
+
+          for i in $(seq 1 30); do
+            curl -fsS "$BASE/health" && break
+            sleep 1
+          done
+          curl -fsS "$BASE/health"
+
+          # بدون توكن → 401
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/admin/users")
+          test "$code" = "401"
+
+          # تسجيل دخول المدير (حساب الـ seed — نفس الجهاز المسجَّل)
+          TOKEN=$(curl -fsS -X POST "$BASE/auth/login" -H 'Content-Type: application/json' \
+            -d '{"phone":"+963900000000","password":"ChangeMeAdmin1!","deviceId":"seed-admin-device"}' \
+            | jq -er '.data.accessToken')
+          echo "admin token acquired"
+
+          # GET /admin/users — الهويات الكاملة + meta الترقيم
+          USERS=$(curl -fsS "$BASE/admin/users" -H "Authorization: Bearer $TOKEN")
+          echo "$USERS" | jq -e '.success == true and (.data | length) >= 1'
+          echo "$USERS" | jq -e '.data[0] | has("nationalId") and has("phone") and has("alias")'
+          echo "$USERS" | jq -e '[.data[] | select(.role == "ADMIN")] | length >= 1'
+          echo "$USERS" | jq -e '.meta | has("page") and has("total") and has("totalPages")'
+
+          # دورة الملف الكاملة: upload-url → رفع مباشر → confirm → قراءة
+          UP=$(curl -fsS -X POST "$BASE/files/upload-url" -H "Authorization: Bearer $TOKEN" \
+            -H 'Content-Type: application/json' \
+            -d '{"purpose":"KYC","mimeType":"image/jpeg","sizeBytes":4}')
+          FILE_ID=$(echo "$UP" | jq -er '.data.fileId')
+          UPLOAD_URL=$(echo "$UP" | jq -er '.data.uploadUrl')
+          curl -fsS -X PUT "$UPLOAD_URL" -H 'Content-Type: image/jpeg' --data-binary $'\x01\x02\x03\x04'
+          CONF=$(curl -fsS -X POST "$BASE/files/$FILE_ID/confirm" -H "Authorization: Bearer $TOKEN")
+          echo "$CONF" | jq -e --arg id "$FILE_ID" \
+            '.success == true and .data.id == $id and .data.sizeBytes == 4 and (.data.url | length) > 0'
+          CONTENT_URL=$(echo "$CONF" | jq -er '.data.url')
+          curl -fsS "$CONTENT_URL" -o /tmp/downloaded.jpg
+          test "$(wc -c < /tmp/downloaded.jpg)" = "4"
+
+          # أكواد الأخطاء كما في العقد
+          big=$(curl -s -o /tmp/big.json -w '%{http_code}' -X POST "$BASE/files/upload-url" \
+            -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+            -d '{"purpose":"KYC","mimeType":"image/jpeg","sizeBytes":11534336}')
+          test "$big" = "400"
+          jq -e '.error.code == "FILE_TOO_LARGE"' /tmp/big.json
+
+          zipc=$(curl -s -o /tmp/zip.json -w '%{http_code}' -X POST "$BASE/files/upload-url" \
+            -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+            -d '{"purpose":"KYC","mimeType":"application/zip","sizeBytes":100}')
+          test "$zipc" = "400"
+          jq -e '.error.code == "UNSUPPORTED_FILE"' /tmp/zip.json
+
+          echo "B2 staging smoke: ALL PASSED"
